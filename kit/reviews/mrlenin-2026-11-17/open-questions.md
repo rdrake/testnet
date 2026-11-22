@@ -1,9 +1,9 @@
-# nefarious2 draft PRs: open questions (updated 2026-11-18 21:30 UTC)
+# nefarious2 draft PRs: open questions (updated 2026-11-22 20:25 UTC)
 
 Decisions on the draft PRs to evilnet/nefarious2 from the 2026-11-17 review round. Each PR already implements the option marked **(current)**, so nothing is blocked; changing a choice later is a follow-up commit.
 
 **How to read this:**
-- Every item has a stable ID (`Q1`…`Q24`) and exactly one status line: `Status: 🟡 OPEN` (needs an answer) or `Status: ✅ RESOLVED` (decided and done or in progress).
+- Every item has a stable ID (`Q1`…`Q26`) and exactly one status line: `Status: 🟡 OPEN` (needs an answer) or `Status: ✅ RESOLVED` (decided and done or in progress).
 - Open items come first. Resolved items stay below for the record and are never deleted.
 - To answer one, reply with its ID and the option you want.
 
@@ -11,6 +11,8 @@ Decisions on the draft PRs to evilnet/nefarious2 from the 2026-11-17 review roun
 
 | ID | PR | Question | Status |
 |----|----|----------|--------|
+| Q25 | #246/#247 | An include file that changes between the check and the real load | 🟡 OPEN: lean leave as is, document |
+| Q26 | #246/#247 | The check holds the event loop until it ends (at most 10 s) | 🟡 OPEN: lean keep 10 s, synchronous |
 | Q20 | #232 | Are status messages (`PRIVMSG @#chan`) stored in history at all? | ✅ RESOLVED: (a) not stored; history half removed |
 | Q21 | #256 | A reveal JOIN's id and time: derived on every server, or minted once and carried? | ✅ RESOLVED: derived, as built |
 | Q22 | #296 | A full scan waiting list: scan on the main loop, or answer partial? | ✅ RESOLVED: answer partial (`E <reqid> 0 U`) |
@@ -40,7 +42,25 @@ Decisions on the draft PRs to evilnet/nefarious2 from the 2026-11-17 review roun
 
 # 🟡 OPEN: needs an answer
 
-None. Every question is resolved.
+### Q25 · #246 / #247 an include file that changes between the check and the real load
+Status: 🟡 OPEN
+
+The check (`ircd -k`) reads the configuration by name, and the live parse then reads it again. The main file is protected: if it changes while it is checked, the rehash is abandoned. An include file is not: a deploy that rewrites an include after the check read it, and before the live parse opens it, gets the new include loaded unchecked.
+- **(a) Leave it and document it (current).** The window is the length of one check, normally milliseconds. Only a deploy that rewrites an include during a rehash hits it.
+- **(b) Re-check each include the live parse opens.** Record each include the check opened, and abandon if the live parse opens one that has since changed. Around a few dozen lines. A difference found mid-parse would still come after the old configuration has started to be discarded, unless the comparison runs before teardown.
+- **(c) One snapshot read by both parses.** Read the main file and every include once into memory and parse that copy twice. Closes it fully, but it is a large change to the lexer.
+
+Our lean: (a), and document it in `doc/example.conf`.
+
+### Q26 · #246 / #247 the check holds the event loop
+Status: 🟡 OPEN
+
+The REHASH (or SIGHUP, or GitSync apply) waits for the check in the event loop. A normal check takes milliseconds. A check that hangs is killed at 10 s, plus up to a second to reap it, and the server serves nobody meanwhile.
+- **(a) Keep it: synchronous, 10 s limit (current).**
+- **(b) Lower the limit to 2–3 s.** One line. A slow disk or a very large configuration could then be refused.
+- **(c) Asynchronous.** Run the check from the event loop (pipe watcher and timer) and finish the rehash when it ends. Needs REHASH redesigned around a rehash in progress (a second REHASH, GitSync, SIGHUP meanwhile).
+
+Our lean: (a). Choose (b) if 10 s is felt too long.
 
 ---
 
