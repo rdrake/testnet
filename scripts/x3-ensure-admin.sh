@@ -83,7 +83,7 @@ fi
 # Run as root (-u 0) to have write permission on the bind-mounted file
 enable_email_in_x3() {
   echo "Enabling email verification in X3 container..."
-  docker exec -u 0 x3 sh -c 'sed "s/\"email_enabled\" \"0\"/\"email_enabled\" \"1\"/" /x3/x3.conf > /tmp/x3.conf.new && cat /tmp/x3.conf.new > /x3/x3.conf && rm /tmp/x3.conf.new'
+  docker exec -u 0 x3 sh -c 'sed "s/\"email_enabled\" \"0\"/\"email_enabled\" \"1\"/" /x3/data/x3.conf > /tmp/x3.conf.new && cat /tmp/x3.conf.new > /x3/data/x3.conf && rm /tmp/x3.conf.new'
 }
 
 # Note: X3 must START with email_enabled=0 in x3.conf
@@ -215,6 +215,58 @@ done
 send "QUIT"
 sleep 1
 kill $NC_PID 2>/dev/null
+
+# REHASH turns email_enabled on but does not define the commands that need
+# it: X3 registers COOKIE, RESETPASS and AUTHCOOKIE only at startup when
+# email_enabled is set.  Without a restart every REGISTER sends a cookie that
+# "COOKIE" then rejects as an unknown command, and no account is activated.
+# A restart defines them, but AuthServ's command bindings were saved in x3.db
+# at first start without them, so they also have to be bound (BIND, olevel
+# 800).  Both steps are idempotent; they run whenever the admin was just
+# created, which is the first start of a fresh x3_data volume.
+bind_email_commands() {
+  local i line
+  for i in $(seq 1 30); do
+    FIFO_IN2=/tmp/irc_in2_$$; FIFO_OUT2=/tmp/irc_out2_$$
+    rm -f "$FIFO_IN2" "$FIFO_OUT2"; mkfifo "$FIFO_IN2" "$FIFO_OUT2"
+    nc "$IRC_HOST" "$IRC_PORT" < "$FIFO_IN2" > "$FIFO_OUT2" &
+    local pid=$!
+    exec 6>"$FIFO_IN2"; exec 7<"$FIFO_OUT2"
+    printf 'NICK binder%s\r\nUSER bot bot bot :Bind Bot\r\n' "$$" >&6
+    local authed=0 t=40
+    while [ $t -gt 0 ] && read -t 1 line <&7; do
+      echo "$line" >> /tmp/irc-bind.log
+      case "$line" in
+        PING*) printf '%s\r\n' "$(echo "$line" | sed 's/PING/PONG/')" >&6 ;;
+        *" 001 "*) printf 'PRIVMSG AuthServ :AUTH %s %s\r\n' "$X3_ADMIN" "$X3_ADMIN_PASS" >&6 ;;
+        *"I recognize you"*) authed=1; break ;;
+      esac
+      t=$((t - 1))
+    done
+    if [ $authed -eq 1 ]; then
+      for c in COOKIE AUTHCOOKIE RESETPASS DELCOOKIE ODELCOOKIE; do
+        printf 'PRIVMSG O3 :BIND AuthServ %s *NickServ.%s\r\n' "$c" "$c" >&6
+        sleep 1
+      done
+      printf 'PRIVMSG O3 :WRITEALL\r\nQUIT\r\n' >&6
+      sleep 2
+      while read -t 1 line <&7; do echo "$line" >> /tmp/irc-bind.log; done
+    fi
+    exec 6>&- 7<&-
+    kill $pid 2>/dev/null
+    rm -f "$FIFO_IN2" "$FIFO_OUT2"
+    [ $authed -eq 1 ] && { grep -iE 'bound|bind' /tmp/irc-bind.log | tail -5; return 0; }
+    sleep 2
+  done
+  echo "Could not bind the email commands"
+  return 1
+}
+
+if grep -q "Account has been registered" /tmp/irc.log; then
+  echo "Restarting X3 so the email commands exist..."
+  docker restart x3 >/dev/null
+  bind_email_commands
+fi
 
 echo ""
 echo "--- Checking results ---"
