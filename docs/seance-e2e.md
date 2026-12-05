@@ -20,10 +20,20 @@ Seance's `public/config.json` for it (serve `public/` on port 8000):
 ```json
 {
   "appName": "Seance (testnet)",
+  "features": {"signIn": true, "editNetworks": false},
   "defaultNetwork": {"name": "Testnet", "host": "localhost", "port": 8443, "tls": true, "channels": ["#seance"]},
   "auth": {"issuer": "http://localhost:8080/realms/testnet", "clientId": "seance-web"}
 }
 ```
 
 Seance sends the token only to `defaultNetwork` (host, port and TLS), so
-the passkey path needs the TLS port.
+the passkey path needs the TLS port. `features.signIn` with `editNetworks:
+false` gives the sign-in panel and the Account page with Sign out; without
+them the network shows in an editable Networks list instead.
+
+To register a passkey: sign in to the account console
+(`http://localhost:8080/realms/testnet/account`, Signing in, Passkey), or
+give the user the `webauthn-register-passwordless` required action. In a
+headless run, a Chromium virtual authenticator over CDP stands in for the
+device (`WebAuthn.addVirtualAuthenticator`, ctap2, internal, resident key,
+user verification).

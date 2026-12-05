@@ -1043,13 +1043,43 @@ fi
 
 # Passkeys: the realm's WebAuthn Passwordless policy (Keycloak 26.3+).
 # The relying party is the host Keycloak is reached by (localhost here).
-curl -s -X PUT "$KEYCLOAK_URL/admin/realms/$REALM_NAME" \
+# A partial realm PUT answers 204 but leaves these policy fields as they
+# were, so the whole realm goes back with them changed (no jq in the curl
+# image: sed on the compact JSON Keycloak returns).
+REALM_JSON=$(curl -s -H "Authorization: Bearer $TOKEN" "$KEYCLOAK_URL/admin/realms/$REALM_NAME" | sed \
+  -e 's/"webAuthnPolicyPasswordlessPasskeysEnabled":[a-z]*/"webAuthnPolicyPasswordlessPasskeysEnabled":true/' \
+  -e 's/"webAuthnPolicyPasswordlessUserVerificationRequirement":"[^"]*"/"webAuthnPolicyPasswordlessUserVerificationRequirement":"required"/' \
+  -e 's/"webAuthnPolicyPasswordlessRequireResidentKey":"[^"]*"/"webAuthnPolicyPasswordlessRequireResidentKey":"Yes"/')
+case "$REALM_JSON" in
+  *'"webAuthnPolicyPasswordlessPasskeysEnabled":true'*)
+    curl -s -X PUT "$KEYCLOAK_URL/admin/realms/$REALM_NAME" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d "$REALM_JSON"
+    ;;
+  *)
+    echo "  WARNING: the realm has no webAuthnPolicyPasswordlessPasskeysEnabled field (Keycloak older than 26.3?)"
+    ;;
+esac
+
+# Registering a passkey: the webauthn-register-passwordless required
+# action, which is what the account console's "Passkey" entry and an
+# admin-set required action run. Registered (if this Keycloak has not
+# yet) and enabled; not a default action, so no user is made to.
+curl -s -o /dev/null -X POST "$KEYCLOAK_URL/admin/realms/$REALM_NAME/authentication/register-required-action" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"providerId": "webauthn-register-passwordless", "name": "Webauthn Register Passwordless"}' || true
+curl -s -X PUT "$KEYCLOAK_URL/admin/realms/$REALM_NAME/authentication/required-actions/webauthn-register-passwordless" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-    "webAuthnPolicyPasswordlessPasskeysEnabled": true,
-    "webAuthnPolicyPasswordlessUserVerificationRequirement": "required",
-    "webAuthnPolicyPasswordlessRequireResidentKey": "Yes"
+    "alias": "webauthn-register-passwordless",
+    "name": "Webauthn Register Passwordless",
+    "providerId": "webauthn-register-passwordless",
+    "enabled": true,
+    "defaultAction": false,
+    "config": {}
   }'
 echo "  Passkeys enabled in the realm's WebAuthn Passwordless policy"
 echo ""
