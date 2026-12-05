@@ -1045,21 +1045,29 @@ fi
 # The relying party is the host Keycloak is reached by (localhost here).
 # A partial realm PUT answers 204 but leaves these policy fields as they
 # were, so the whole realm goes back with them changed (no jq in the curl
-# image: sed on the compact JSON Keycloak returns).
-REALM_JSON=$(curl -s -H "Authorization: Bearer $TOKEN" "$KEYCLOAK_URL/admin/realms/$REALM_NAME" | sed \
-  -e 's/"webAuthnPolicyPasswordlessPasskeysEnabled":[a-z]*/"webAuthnPolicyPasswordlessPasskeysEnabled":true/' \
-  -e 's/"webAuthnPolicyPasswordlessUserVerificationRequirement":"[^"]*"/"webAuthnPolicyPasswordlessUserVerificationRequirement":"required"/' \
-  -e 's/"webAuthnPolicyPasswordlessRequireResidentKey":"[^"]*"/"webAuthnPolicyPasswordlessRequireResidentKey":"Yes"/')
-case "$REALM_JSON" in
+# image: sed on the compact JSON Keycloak returns). A fresh realm's GET
+# leaves out a field still at its default (passkeysEnabled is false, so
+# it is missing), so a field that is not there is added at the front.
+passkey_field() { # $1 = JSON, $2 = field, $3 = value as JSON
+  case "$1" in
+    *"\"$2\":"*) printf '%s' "$1" | sed -e "s/\"$2\":\"[^\"]*\"/\"$2\":$3/" -e "s/\"$2\":[a-z][a-z]*/\"$2\":$3/" ;;
+    *) printf '%s' "$1" | sed -e "s/^{/{\"$2\":$3,/" ;;
+  esac
+}
+REALM_JSON=$(curl -s -H "Authorization: Bearer $TOKEN" "$KEYCLOAK_URL/admin/realms/$REALM_NAME")
+REALM_JSON=$(passkey_field "$REALM_JSON" webAuthnPolicyPasswordlessPasskeysEnabled true)
+REALM_JSON=$(passkey_field "$REALM_JSON" webAuthnPolicyPasswordlessUserVerificationRequirement '"required"')
+REALM_JSON=$(passkey_field "$REALM_JSON" webAuthnPolicyPasswordlessRequireResidentKey '"Yes"')
+curl -s -X PUT "$KEYCLOAK_URL/admin/realms/$REALM_NAME" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "$REALM_JSON"
+case "$(curl -s -H "Authorization: Bearer $TOKEN" "$KEYCLOAK_URL/admin/realms/$REALM_NAME")" in
   *'"webAuthnPolicyPasswordlessPasskeysEnabled":true'*)
-    curl -s -X PUT "$KEYCLOAK_URL/admin/realms/$REALM_NAME" \
-      -H "Authorization: Bearer $TOKEN" \
-      -H "Content-Type: application/json" \
-      -d "$REALM_JSON"
-    ;;
+    PASSKEYS_OK=1 ;;
   *)
-    echo "  WARNING: the realm has no webAuthnPolicyPasswordlessPasskeysEnabled field (Keycloak older than 26.3?)"
-    ;;
+    PASSKEYS_OK=
+    echo "  WARNING: passkeys are still off in the realm (Keycloak older than 26.3?); the login page will not offer one" ;;
 esac
 
 # Registering a passkey: the webauthn-register-passwordless required
@@ -1081,7 +1089,7 @@ curl -s -X PUT "$KEYCLOAK_URL/admin/realms/$REALM_NAME/authentication/required-a
     "defaultAction": false,
     "config": {}
   }'
-echo "  Passkeys enabled in the realm's WebAuthn Passwordless policy"
+[ -n "$PASSKEYS_OK" ] && echo "  Passkeys enabled in the realm's WebAuthn Passwordless policy"
 echo ""
 
 echo "Keycloak URL (from host): http://localhost:8080"
