@@ -97,7 +97,8 @@ services:
       - 0.0.0.0:6697:6697
       - 0.0.0.0:4497:4497
       - 0.0.0.0:9998:9998
-      - 0.0.0.0:8444:8444  # WebSocket (SSL)
+      - 0.0.0.0:8443:8443  # WebSocket (TLS): what a browser client dials (Seance sends a passkey sign-in's token only over TLS)
+      - 0.0.0.0:8444:8444  # paste service (TLS)
       - 0.0.0.0:8067:8067  # WebSocket (plain; browser e2e against the http: paste host)
     env_file:
       - .env

@@ -979,6 +979,81 @@ echo '        "keycloak_field_oslevel" "x3_opserv_level";'
 echo '        "keycloak_timeout" "2500";'
 echo '        "keycloak_max_pending" "64";'
 echo ""
+# --- Seance web client (passkey sign-in + SASL OAUTHBEARER) ---------------
+# A public browser client for Seance's "Sign in with a passkey": the
+# Authorization Code flow with PKCE (no secret), back to the page that
+# started it. SEANCE_ORIGINS lists the origins a Seance build is served
+# from (space-separated); each one becomes a redirect URI, a post-logout
+# redirect URI and a web origin (the token calls are CORS). Short access
+# tokens (5 min) so a test run exercises the refresh. Passkeys are turned
+# on in the realm's WebAuthn Passwordless policy, so the login page offers
+# a registered passkey; a user registers one from the account console
+# (Signing in -> Passkey) or through the webauthn-register-passwordless
+# required action.
+SEANCE_CLIENT_ID="${SEANCE_CLIENT_ID:-seance-web}"
+SEANCE_ORIGINS="${SEANCE_ORIGINS:-http://localhost:8000 http://127.0.0.1:8000}"
+TOKEN=$(get_admin_token)
+
+echo ""
+echo "Configuring Seance web client ($SEANCE_CLIENT_ID)..."
+SEANCE_REDIRECTS=""
+SEANCE_WEB_ORIGINS=""
+SEANCE_LOGOUT=""
+for origin in $SEANCE_ORIGINS; do
+  SEANCE_REDIRECTS="$SEANCE_REDIRECTS${SEANCE_REDIRECTS:+,}\"$origin/*\""
+  SEANCE_WEB_ORIGINS="$SEANCE_WEB_ORIGINS${SEANCE_WEB_ORIGINS:+,}\"$origin\""
+  SEANCE_LOGOUT="$SEANCE_LOGOUT${SEANCE_LOGOUT:+##}$origin/*"
+done
+SEANCE_CLIENT_BODY='{
+  "clientId": "'"$SEANCE_CLIENT_ID"'",
+  "name": "Seance web client",
+  "description": "Seance passkey sign-in: Authorization Code + PKCE, then SASL OAUTHBEARER",
+  "enabled": true,
+  "publicClient": true,
+  "standardFlowEnabled": true,
+  "implicitFlowEnabled": false,
+  "directAccessGrantsEnabled": false,
+  "serviceAccountsEnabled": false,
+  "protocol": "openid-connect",
+  "redirectUris": ['"$SEANCE_REDIRECTS"'],
+  "webOrigins": ['"$SEANCE_WEB_ORIGINS"'],
+  "attributes": {
+    "pkce.code.challenge.method": "S256",
+    "post.logout.redirect.uris": "'"$SEANCE_LOGOUT"'",
+    "access.token.lifespan": "300"
+  }
+}'
+SEANCE_CLIENT=$(curl -s \
+  -H "Authorization: Bearer $TOKEN" \
+  "$KEYCLOAK_URL/admin/realms/$REALM_NAME/clients?clientId=$SEANCE_CLIENT_ID" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
+
+if [ -n "$SEANCE_CLIENT" ]; then
+  curl -s -X PUT "$KEYCLOAK_URL/admin/realms/$REALM_NAME/clients/$SEANCE_CLIENT" \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/json" \
+    -d "$SEANCE_CLIENT_BODY"
+  echo "  $SEANCE_CLIENT_ID updated (origins: $SEANCE_ORIGINS)"
+else
+  curl -s -X POST "$KEYCLOAK_URL/admin/realms/$REALM_NAME/clients" \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/json" \
+    -d "$SEANCE_CLIENT_BODY"
+  echo "  $SEANCE_CLIENT_ID created (origins: $SEANCE_ORIGINS)"
+fi
+
+# Passkeys: the realm's WebAuthn Passwordless policy (Keycloak 26.3+).
+# The relying party is the host Keycloak is reached by (localhost here).
+curl -s -X PUT "$KEYCLOAK_URL/admin/realms/$REALM_NAME" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "webAuthnPolicyPasswordlessPasskeysEnabled": true,
+    "webAuthnPolicyPasswordlessUserVerificationRequirement": "required",
+    "webAuthnPolicyPasswordlessRequireResidentKey": "Yes"
+  }'
+echo "  Passkeys enabled in the realm's WebAuthn Passwordless policy"
+echo ""
+
 echo "Keycloak URL (from host): http://localhost:8080"
 echo "Keycloak URL (from containers): http://keycloak:8080"
 echo "Admin console: http://localhost:8080/admin (admin/admin)"
