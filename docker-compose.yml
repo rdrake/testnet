@@ -799,6 +799,20 @@ services:
       # it — that static copy is pre-templatization and shadows the env-driven config
       # (it's how LDAP kept reverting to disabled). LDAP/identity live in .env.local.
       - ./x3cores:/x3/cores  # Core dump directory
+    # Two settings x3.conf-dist does not template, applied before X3 starts
+    # (the image's entrypoint has already generated the file by then):
+    # - ldap_writeback: without it no registration reaches LDAP, so Keycloak
+    #   (which federates from LDAP) never sees an account X3 registers.
+    # - untrusted_max from X3_UNTRUSTED_MAX: every test connection comes from
+    #   one address, and the stock 6 G-lines it within the first file.
+    command:
+      - /bin/sh
+      - -c
+      - |
+        grep -q '"ldap_writeback"' /x3/data/x3.conf ||
+          sed -i 's/^\( *\)"ldap_autocreate" "1";/&\n\1"ldap_writeback" "1";/' /x3/data/x3.conf
+        sed -i "s/\"untrusted_max\" \"[0-9]*\"/\"untrusted_max\" \"$${X3_UNTRUSTED_MAX:-6}\"/" /x3/data/x3.conf
+        exec /x3/bin/x3 -c /x3/data/x3.conf -f -d
     # nefarious's healthcheck is just pgrep, so it goes "healthy" before the S2S port
     # (4496) is listening -> x3 can connect too early and exhaust its uplink retries.
     # Restart so x3 keeps retrying the uplink until S2S is ready (reconnect is normal).
@@ -846,6 +860,12 @@ services:
       dockerfile: Dockerfile
     networks:
       - irc_net
+    # Inside the container the servers are reached by name: some helpers
+    # default to localhost, which only works for a run from the host.
+    environment:
+      - IRC_HOST=nefarious
+      - IRC_HOST2=nefarious2
+      - KEYCLOAK_URL=http://keycloak:8080
     depends_on:
       nefarious:
         condition: service_healthy
@@ -853,6 +873,9 @@ services:
       - test
     volumes:
       - ./tests/src:/tests/src:ro
+      # Some tests read the servers' configs as ../data/ircd*.conf
+      - ./data:/data:ro
+      - /var/run/docker.sock:/var/run/docker.sock
 
 ##  authentik-ldap:
 ##    image: ghcr.io/goauthentik/ldap
@@ -1193,15 +1216,17 @@ volumes:
   # Account-bearing volumes are EXTERNAL: `down -v` must never be able to delete
   # them (2026-06-27 a `down -v` wiped x3_data and every registered account).
   # On a fresh host, create them once: docker volume create testnet_<name>
+  # A second bed on the same Docker host sets TESTNET_ACCOUNT_VOLUMES to its own
+  # prefix (and creates <prefix>_x3_data etc.) so it never shares accounts.
   x3_data:
     external: true
-    name: testnet_x3_data
+    name: ${TESTNET_ACCOUNT_VOLUMES:-testnet}_x3_data
   ldap_data:
     external: true
-    name: testnet_ldap_data
+    name: ${TESTNET_ACCOUNT_VOLUMES:-testnet}_ldap_data
   ldap_config:
     external: true
-    name: testnet_ldap_config
+    name: ${TESTNET_ACCOUNT_VOLUMES:-testnet}_ldap_config
 
 networks:
   irc_net:
@@ -1210,3 +1235,8 @@ networks:
       driver: default
       config:
         - subnet: 172.29.0.0/24
+          # Fixed addresses (nefarious .2, x3 .3, leaf .5, openldap .13, ...)
+          # all sit below .128.  Containers without one (openldap-seed,
+          # x3-admin-init, integration-tests) get theirs from the upper half,
+          # so a one-shot started early cannot take a server's address.
+          ip_range: 172.29.0.128/25
