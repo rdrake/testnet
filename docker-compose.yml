@@ -873,6 +873,8 @@ services:
       - test
     volumes:
       - ./tests/src:/tests/src:ro
+      # Some tests read the servers' configs as ../data/ircd*.conf
+      - ./data:/data:ro
       - /var/run/docker.sock:/var/run/docker.sock
 
 ##  authentik-ldap:
